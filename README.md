@@ -11,6 +11,7 @@ REST API para un sistema de E-commerce desarrollada con **FastAPI**, **SQLAlchem
 - **Validación y configuración:** [Pydantic v2](https://docs.pydantic.dev/) + `pydantic-settings`
 - **ORM:** [SQLAlchemy 2.x](https://www.sqlalchemy.org/)
 - **Base de datos:** [PostgreSQL](https://www.postgresql.org/) (`psycopg` 3)
+- **Autenticación:** JWT con `PyJWT` y contraseñas protegidas con `bcrypt`
 
 ---
 
@@ -55,14 +56,16 @@ pip install -r requirements.txt
 
 ### 4. Configurar variables de entorno
 
-Crea un archivo `.env` en la raíz del proyecto a partir de `.env.example` y configura la conexión a tu base de datos PostgreSQL y agregar la firma de JWT:
+Crea un archivo `.env` en la raíz del proyecto a partir de `.env.example` y configura la conexión a PostgreSQL y los parámetros de JWT:
 
 ```env
 DATABASE_URL=postgresql+psycopg://usuario:password@localhost:5432/nombre_bd
-JWT_SECRET=xxxxx
+JWT_SECRET=secreto_aleatorio_de_al_menos_32_caracteres
+JWT_ALGORITHM=HS256
+JWT_EXPIRATION_MINUTES=60
 ```
 
-> Nunca subas tu archivo `.env` al repositorio.
+Genera un secreto aleatorio para `JWT_SECRET`; no reutilices el valor de ejemplo ni lo escribas en el código. Nunca subas tu archivo `.env` al repositorio.
 
 ### 5. Crear las tablas en la base de datos
 
@@ -107,6 +110,8 @@ fastapi-ecommerce/
 │   ├── models/            # Modelos ORM (tablas de PostgreSQL)
 │   ├── repositories/      # Consultas y operaciones contra la base de datos
 │   ├── schemas/           # Schemas y validaciones de entrada/salida con Pydantic
+│   ├── services/          # Lógica de negocio y transacciones
+│   ├── middlewares/       # Dependencias de autenticación y autorización JWT
 │   ├── routes/            # Endpoints agrupados por recurso
 │   └── static/            # Archivos estáticos (index.html)
 ├── main.py                # Punto de entrada para ejecutar Uvicorn
@@ -116,21 +121,63 @@ fastapi-ecommerce/
 
 ---
 
-## Endpoints actuales
+## Endpoints
+
+Las rutas de lectura de categorías y productos son públicas. Para crear, actualizar o eliminar categorías y productos se requiere un JWT de un usuario con rol `admin`. Todas las rutas de órdenes requieren un JWT.
 
 | Recurso | Método | Ruta | Descripción |
 |---|---|---|---|
 | General | `GET` | `/` | Endpoint de prueba (`Hello World`) |
 | General | `GET` | `/home` | Devuelve `src/static/index.html` |
+| Autenticación | `POST` | `/register` | Registra un usuario con rol `user` |
+| Autenticación | `POST` | `/login` | Valida credenciales y devuelve un JWT |
 | Categorías | `GET` | `/categories` | Lista todas las categorías |
-| Categorías | `GET` | `/categories/{id}` | Obtiene una categoría por ID |
-| Categorías | `POST` | `/categories` | Crea una categoría |
-| Categorías | `PUT` | `/categories/{id}` | Actualiza una categoría |
-| Categorías | `DELETE` | `/categories/{id}` | Elimina una categoría |
+| Categorías | `GET` | `/categories/{category_id}` | Obtiene una categoría por ID |
+| Categorías | `POST` | `/categories` | Crea una categoría (admin) |
+| Categorías | `PUT` | `/categories/{category_id}` | Actualiza una categoría (admin) |
+| Categorías | `DELETE` | `/categories/{category_id}` | Elimina una categoría (admin) |
 | Productos | `GET` | `/products` | Lista todos los productos |
-| Productos | `POST` | `/products` | Crea un producto |
-| Productos | `PUT` | `/products/{product_id}` | Actualiza un producto |
-| Productos | `DELETE` | `/products/{product_id}` | Elimina un producto |
+| Productos | `POST` | `/products` | Crea un producto (admin) |
+| Productos | `PUT` | `/products/{product_id}` | Actualiza un producto (admin) |
+| Productos | `DELETE` | `/products/{product_id}` | Elimina un producto (admin) |
+| Órdenes | `POST` | `/orders` | Crea una orden para el usuario autenticado |
+| Órdenes | `GET` | `/orders` | Lista las órdenes propias; admin puede ver todas |
+| Órdenes | `GET` | `/orders/{order_id}` | Obtiene una orden propia o, como admin, cualquier orden |
+
+### Autenticación y permisos
+
+Registra una cuenta usando `POST /register` con `email` y `password`, y luego inicia sesión con `POST /login`. El registro siempre asigna el rol `user`; la respuesta no incluye la contraseña ni su hash.
+
+Para autorizar solicitudes protegidas, envía el token de acceso en el encabezado:
+
+```text
+Authorization: Bearer <access_token>
+```
+
+En Swagger UI puedes usar **Authorize** y proporcionar el token recibido en el login. Las operaciones administrativas requieren el rol `admin`; las rutas de órdenes requieren que el usuario esté autenticado. Cada usuario puede consultar sus propias órdenes, mientras que un administrador puede consultar todas.
+
+Para crear el único usuario administrador del ejercicio, primero registra una cuenta normal y después actualiza su rol directamente en PostgreSQL:
+
+```sql
+UPDATE users SET role = 'admin' WHERE id = <ID_DEL_USUARIO>;
+```
+
+### Crear una orden
+
+Envía una lista no vacía de artículos con `product_id` y `quantity`. No envíes `user_id`: se obtiene del JWT. Ejemplo:
+
+```json
+{
+  "items": [
+    {
+      "product_id": 1,
+      "quantity": 2
+    }
+  ]
+}
+```
+
+La API valida que los productos existan, estén activos y tengan stock suficiente. El precio vigente se guarda como `unit_price`, se calcula el total y se descuenta el inventario dentro de una transacción.
 
 ---
 
